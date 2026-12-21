@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PDF 工具箱</title>
+<title>PDF 壓縮與拆分</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" href="icon-192.png">
@@ -103,9 +103,19 @@ main{max-width:900px;margin:0 auto;padding:0 20px 48px}
 <option value="manual">手動：自己調解析度和畫質</option>
 </select></div>
 <div class="row" id="r-auto"><label for="target">目標大小上限</label><input id="target" type="number" min="0.2" step="0.5" value="5"><span>MB</span></div>
-<div class="row" id="r-dpi" hidden><label for="dpi">解析度</label><input id="dpi" type="range" min="36" max="200" step="2" value="100"><span class="val" id="dpiV">100 dpi</span></div>
-<div class="row" id="r-q" hidden><label for="qual">畫質</label><input id="qual" type="range" min="20" max="95" step="5" value="60"><span class="val" id="qualV">60%</span></div>
+<div class="row" id="r-dpi" hidden><label for="dpi">解析度</label><input id="dpi" type="range" min="36" max="400" step="2" value="150"><span class="val" id="dpiV">150 dpi</span></div>
+<div class="row" id="r-q" hidden><label for="qual">畫質</label><input id="qual" type="range" min="20" max="100" step="1" value="80"><span class="val" id="qualV">80%</span></div>
 <div class="row"><input id="gray" type="checkbox"><label for="gray">轉成黑白灰階（掃描文件可再小很多）</label></div>
+<style>
+#cest{margin:4px 0 14px;padding:12px 14px;background:var(--plane);border-left:6px solid var(--acc)}
+#cest[hidden]{display:none}
+#cestT{font-size:15px}#cestT b{font-size:24px}
+#cestT .ok{color:var(--ink)}#cestT .over{color:var(--err)}
+#cprev{margin-top:10px;display:grid;place-items:center;background:var(--bg);padding:8px;max-height:420px;overflow:auto}
+#cprev img{max-width:100%;height:auto;box-shadow:0 1px 4px rgba(0,0,0,.25)}
+#cprevL{font-size:13px;color:var(--mute);margin-top:6px}
+</style>
+<div id="cest" hidden role="status"><div id="cestT">計算中…</div><div id="cprev"></div><div id="cprevL"></div></div>
 <p class="hint" id="chint">先試無損壓縮（文字可選取）；還太大就把每頁轉成影像，一路降低解析度直到小於上限。轉成影像後文字無法再選取或搜尋。</p>
 <div class="row"><button class="go" id="runC" disabled>開始壓縮</button></div>
 </section>
@@ -255,7 +265,9 @@ main{max-width:900px;margin:0 auto;padding:0 20px 48px}
 #out{margin-top:22px}
 #out h2{font-size:22px;margin-bottom:10px}
 .f{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;align-items:center;padding:12px 0;border-top:1.5px solid var(--line)}
-.f .n{font-weight:500;word-break:break-all}
+.f .n{font-weight:500;word-break:break-all;display:flex;align-items:center;gap:4px}
+.f .fn{flex:1 1 auto;min-height:40px;font-weight:500}
+.f .ext{color:var(--mute)}
 .f .m{color:var(--mute);font-size:14px}
 .f .m b{color:var(--ink)}
 .f .warn{color:var(--err)}
@@ -412,10 +424,43 @@ tab('m');
 
 /* compress options */
 function cmode(){const m=$('cmode').value==='manual';$('r-auto').hidden=m;$('r-dpi').hidden=!m;$('r-q').hidden=!m;
-  $('chint').textContent=m?'數字越低檔案越小、也越模糊。一般文件 100 dpi／60% 還很清楚；只要能看懂可降到 72 dpi／40%。壓完看大小，不夠小就再調低重壓。轉成影像後文字無法再選取或搜尋。':'先試無損壓縮（文字可選取）；還太大就把每頁轉成影像，一路降低解析度直到小於上限。轉成影像後文字無法再選取或搜尋。'}
-$('cmode').addEventListener('change',cmode);
-$('dpi').addEventListener('input',()=>$('dpiV').textContent=$('dpi').value+' dpi');
-$('qual').addEventListener('input',()=>$('qualV').textContent=$('qual').value+'%');
+  $('chint').textContent=m?'數字越低檔案越小、也越模糊。掃描檔原本多半是 200～600 dpi：只想稍微變小，就從 300 dpi／85% 開始往下調；一般文件 150 dpi／70% 還很清楚。壓完看大小，不夠小就再調低重壓。轉成影像後文字無法再選取或搜尋。':'先試無損壓縮（文字可選取）；還太大就把每頁轉成影像，一路降低解析度直到小於上限。轉成影像後文字無法再選取或搜尋。'}
+$('cmode').addEventListener('change',()=>{cmode();cest()});
+let cestT=0,cestJob=0,cdoc=null,cprevURL=null;
+function cest(){clearTimeout(cestT);cestT=setTimeout(cestRun,350)}
+async function cestRun(){
+  const box=$('cest');
+  if($('cmode').value!=='manual'||!src||!pages){box.hidden=true;return}
+  box.hidden=false;const job=++cestJob;
+  const dpi=+$('dpi').value,q=+$('qual').value/100,gray=$('gray').checked;
+  $('cestT').innerHTML='計算中…';
+  try{
+    if(!cdoc||cdoc.src!==src){if(cdoc)cdoc.p.then(d=>d.destroy()).catch(()=>{});cdoc={src,p:pdfjsLib.getDocument({data:src.slice()}).promise}}
+    const pdf=await cdoc.p;
+    const idx=[...new Set([1,Math.ceil(pages/2),pages])].slice(0,3);
+    let sum=0,first=null;
+    for(const n of idx){
+      const pg=await pdf.getPage(n);if(job!==cestJob)return;
+      const v1=pg.getViewport({scale:1}),v=pg.getViewport({scale:Math.min(dpi/72,PXCAP/Math.max(v1.width,v1.height))});
+      const c=document.createElement('canvas');c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);
+      const x=c.getContext('2d',{willReadFrequently:gray});x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+      await pg.render({canvasContext:x,viewport:v}).promise;if(job!==cestJob)return;
+      if(gray){const im=x.getImageData(0,0,c.width,c.height),d=im.data;for(let j=0;j<d.length;j+=4){const y=(d[j]*299+d[j+1]*587+d[j+2]*114)/1000;d[j]=d[j+1]=d[j+2]=y}x.putImageData(im,0,0)}
+      const b=await new Promise(r=>c.toBlob(r,'image/jpeg',q));sum+=b.size;if(!first)first=b;
+      c.width=c.height=0;
+    }
+    if(job!==cestJob)return;
+    const est=sum/idx.length*pages+pages*600+2000,orig=src.length;
+    const pct=Math.round((1-est/orig)*100),big=est>=orig;
+    $('cestT').innerHTML='預估壓縮後約 <b class="'+(big?'over':'ok')+'">'+fmt(est)+'</b>　原檔 '+fmt(orig)+'　'+(big?'<span class="over">比原檔大，請把數字調低</span>':'約小 '+pct+'%');
+    if(cprevURL)URL.revokeObjectURL(cprevURL);cprevURL=URL.createObjectURL(first);
+    const img=new Image();img.src=cprevURL;img.alt='第 1 頁壓縮後預覽';$('cprev').replaceChildren(img);
+    $('cprevL').textContent='上圖是第 1 頁照目前設定壓縮後的實際畫質；大小是抽樣 '+idx.length+' 頁推算的，實際結果可能差一點。';
+  }catch(e){if(job===cestJob)$('cestT').textContent='無法預估這份檔案的大小。'}
+}
+$('dpi').addEventListener('input',()=>{$('dpiV').textContent=$('dpi').value+' dpi';cest()});
+$('gray').addEventListener('change',cest);
+$('qual').addEventListener('input',()=>{$('qualV').textContent=$('qual').value+'%';cest()});
 
 const hints={size:'依序把頁面放進同一份，快超過上限就開新的一份。單一頁本身就超過上限時，會單獨成一份並標示出來（可再拿去壓縮）。',every:'例如共 25 頁、每份 10 頁 → 1-10、11-20、21-25 三個檔案。',range:'用逗號分隔，每一段輸出一個檔案。例如「1-3, 4-10, 11」會得到三個檔案。'};
 function smode(){const v=$('smode').value;$('r-size').hidden=v!=='size';$('r-every').hidden=v!=='every';$('r-range').hidden=v!=='range';$('shint').textContent=hints[v]}
@@ -429,7 +474,7 @@ async function setSrc(bytes,name){
     const d=await PDFLib.PDFDocument.load(src,{ignoreEncryption:true});
     pages=d.getPageCount();$('fpages').textContent='共 '+pages+' 頁';
   }catch(e){pages=0;src=null;$('fpages').textContent='';msg('無法讀取這個 PDF：'+(e.message||e),true)}
-  lock(false);if(curTab==='w'){wpreview();wscan()}
+  lock(false);if(curTab==='w'){wpreview();wscan()}cest();
 }
 async function load(f){
   if(!f)return;
@@ -458,7 +503,7 @@ async function rasterBytes(bytes,dpi,q,gray,step){
   for(let i=1;i<=pdf.numPages;i++){
     const pg=await pdf.getPage(i);
     const v1=pg.getViewport({scale:1});
-    const sc=Math.min(dpi/72,4000/Math.max(v1.width,v1.height));
+    const sc=Math.min(dpi/72,PXCAP/Math.max(v1.width,v1.height));
     const v=pg.getViewport({scale:sc});
     cv.width=Math.ceil(v.width);cv.height=Math.ceil(v.height);
     cx.fillStyle='#fff';cx.fillRect(0,0,cv.width,cv.height);
@@ -487,6 +532,35 @@ async function run(fn){
 }
 
 /* compress */
+const PXCAP=4800;
+async function getCdoc(){if(!cdoc||cdoc.src!==src){if(cdoc)cdoc.p.then(d=>d.destroy()).catch(()=>{});cdoc={src,p:pdfjsLib.getDocument({data:src.slice()}).promise}}return cdoc.p}
+async function renderGray(pdf,n,dpi,gray){
+  const pg=await pdf.getPage(n),v1=pg.getViewport({scale:1}),v=pg.getViewport({scale:Math.min(dpi/72,PXCAP/Math.max(v1.width,v1.height))});
+  const c=document.createElement('canvas');c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);
+  const x=c.getContext('2d',{willReadFrequently:gray});x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+  await pg.render({canvasContext:x,viewport:v}).promise;
+  if(gray){const im=x.getImageData(0,0,c.width,c.height),d=im.data;for(let j=0;j<d.length;j+=4){const y=(d[j]*299+d[j+1]*587+d[j+2]*114)/1000;d[j]=d[j+1]=d[j+2]=y}x.putImageData(im,0,0)}
+  return c;
+}
+async function findBest(limit,gray,step){
+  const pdf=await getCdoc(),idx=[...new Set([1,Math.ceil(pages/2),pages])],ratio=pages/idx.length;
+  const dpis=[400,300,250,200,170,150,130,110,96,80,72,60,50,42,36];
+  for(let k=0;k<dpis.length;k++){
+    const dpi=dpis[k];step(k/dpis.length);
+    const cs=[];for(const n of idx)cs.push(await renderGray(pdf,n,dpi,gray));
+    const est=async q=>{let t=0;for(const c of cs)t+=(await new Promise(r=>c.toBlob(r,'image/jpeg',q))).size;return t*ratio+pages*600+2000};
+    let res=null;
+    if(await est(.5)<=limit){
+      let lo=.5,hi=.95;
+      if(await est(hi)<=limit)lo=hi;
+      else for(let i=0;i<5;i++){const m=(lo+hi)/2;if(await est(m)<=limit)lo=m;else hi=m}
+      res=[dpi,Math.round(lo*100)/100];
+    }
+    cs.forEach(c=>{c.width=c.height=0});
+    if(res)return res;
+  }
+  return null;
+}
 $('runC').addEventListener('click',()=>src&&run(async()=>{
   const gray=$('gray').checked;
   if($('cmode').value==='manual'){
@@ -505,12 +579,14 @@ $('runC').addEventListener('click',()=>src&&run(async()=>{
     prog(0.02,'無損壓縮中…');await tick();
     try{const b=await lossless();best=b;if(b.length<=max){done([{name:base+'_壓縮.pdf',data:b,note:'無損壓縮，文字可選取'}],max);return}}catch(e){}
   }
-  const tries=[[150,.8],[130,.7],[110,.62],[96,.55],[80,.5],[72,.42],[60,.36],[50,.3],[42,.26],[36,.22]];
-  for(let k=0;k<tries.length;k++){
-    const [dpi,q]=tries[k];
-    const b=await rasterize(dpi,q,gray,(i,n)=>prog((k+i/n)/tries.length,'第 '+(k+1)+' 次嘗試（'+dpi+' dpi）：第 '+i+' / '+n+' 頁'));
+  prog(.05,'尋找最接近 '+lim+' MB 的設定…');await tick();
+  const pick=await findBest(max*.96,gray,(t)=>prog(.05+.35*t,'尋找最接近 '+lim+' MB 的設定…'));
+  let [dpi,q]=pick||[36,.3];
+  for(let k=0;k<6;k++){
+    const b=await rasterize(dpi,q,gray,(i,n)=>prog(.4+.6*i/n,'壓縮中（'+dpi+' dpi・畫質 '+Math.round(q*100)+'%）：第 '+i+' / '+n+' 頁'));
     if(!best||b.length<best.length)best=b;
-    if(b.length<=max){done([{name:base+'_壓縮.pdf',data:b,note:dpi+' dpi・畫質 '+Math.round(q*100)+'%'+(gray?'・灰階':'')}],max);return}
+    if(b.length<=max){done([{name:base+'_壓縮.pdf',data:b,note:dpi+' dpi・畫質 '+Math.round(q*100)+'%'+(gray?'・灰階':'')}],max);msg('由 '+fmt(src.length)+' 壓到 '+fmt(b.length)+'（上限 '+lim+' MB），已盡量保留畫質。');return}
+    if(q>.45)q=Math.max(.4,q-.08);else dpi=Math.max(36,Math.round(dpi*.8));
   }
   done([{name:base+'_壓縮.pdf',data:best,note:'已是最低品質，仍超過上限',warn:true}],max);
   msg('最低品質仍超過 '+lim+' MB。可以勾「轉成黑白灰階」再試，或改用「拆分」→ 依大小拆分。',true);
@@ -863,7 +939,7 @@ async function grayPage(f,p){
   if(f.gc.m.has(p))return f.gc.m.get(p);
   const dpi=!f.img&&f.q?PQ[f.q][0]:150,q=!f.img&&f.q?PQ[f.q][1]:.8;
   const pdf=await mdoc(f),pg=await pdf.getPage(p+1);
-  const v1=pg.getViewport({scale:1}),v=pg.getViewport({scale:Math.min(dpi/72,4000/Math.max(v1.width,v1.height))});
+  const v1=pg.getViewport({scale:1}),v=pg.getViewport({scale:Math.min(dpi/72,PXCAP/Math.max(v1.width,v1.height))});
   const c=document.createElement('canvas');c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);
   const x=c.getContext('2d',{willReadFrequently:true});x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
   await pg.render({canvasContext:x,viewport:v}).promise;
@@ -962,17 +1038,26 @@ function done(files,max){
   results=files;
   const top=Math.max(max||0,...files.map(f=>f.data.length));
   let h='<h2>'+(files.length>1?'完成，共 '+files.length+' 個檔案':'完成')+'</h2>';
-  h+=files.map((f,i)=>'<div class="f"><div><div class="n">'+esc(f.name)+'</div><div class="m"><b>'+fmt(f.data.length)+'</b>　'+esc(f.note)+(f.warn?'　<span class="warn">超過上限</span>':'')+'</div></div><div class="bt"><button data-n="'+i+'">接著處理</button><button data-d="'+i+'">編輯頁面</button><button class="go" data-i="'+i+'">下載</button></div><div class="s"><i style="width:'+(f.data.length/top*100).toFixed(1)+'%"></i></div></div>').join('');
+  h+=files.map((f,i)=>'<div class="f"><div><div class="n"><input class="fn" data-fi="'+i+'" value="'+esc(f.name.replace(/\.[^.]+$/,''))+'" aria-label="檔名"><span class="ext">'+esc((f.name.match(/\.[^.]+$/)||[''])[0])+'</span></div><div class="m"><b>'+fmt(f.data.length)+'</b>　'+esc(f.note)+(f.warn?'　<span class="warn">超過上限</span>':'')+'</div></div><div class="bt"><button data-n="'+i+'">接著處理</button><button data-d="'+i+'">編輯頁面</button><button class="go" data-i="'+i+'">下載</button></div><div class="s"><i style="width:'+(f.data.length/top*100).toFixed(1)+'%"></i></div></div>').join('');
+  h+='<p class="hint" style="margin:6px 0 0">下載前可以直接點檔名修改。</p>';
   if(files.length>1)h+='<div class="row" id="zipRow"><button class="go" id="zipBtn">全部打包成 ZIP 下載</button></div>';
   $('out').innerHTML=h;
   if(files.length===1&&src&&!files[0].warn&&max)msg('由 '+fmt(src.length)+' 壓到 '+fmt(files[0].data.length)+'。');
 }
 function plainDownload(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+const isTouch=/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const mimeOf=n=>/\.pdf$/i.test(n)?'application/pdf':/\.zip$/i.test(n)?'application/zip':/\.png$/i.test(n)?'image/png':/\.jpe?g$/i.test(n)?'image/jpeg':'application/octet-stream';
+async function fileOut(name,blob){
+  const type=mimeOf(name);
+  if(isTouch&&navigator.canShare){try{const file=new File([blob],name,{type});if(navigator.canShare({files:[file]})){await navigator.share({files:[file]});return 'shared'}}catch(e){if(e&&e.name==='AbortError')return 'cancel'}}
+  plainDownload(name,new Blob([blob],{type}));return 'ok';
+}
+const outMsg=(r,name)=>r==='cancel'?'已取消。':r==='shared'?'請在分享選單選「儲存到檔案」，檔名會是「'+name+'」。':'已下載：'+name;
 async function save(name,data){
-  if(!window.claude){plainDownload(name,new Blob([data]));msg('已下載：'+name);return}
+  if(!window.claude){msg(outMsg(await fileOut(name,new Blob([data])),name));return}
   let dl=null;
   try{dl=await window.claude?.use?.('downloads')}catch(e){}
-  if(!dl){msg('這個檢視畫面無法下載檔案，請在電腦瀏覽器開啟這個頁面。',true);return}
+  if(!dl){plainDownload(name,new Blob([data],{type:mimeOf(name)}));msg('已嘗試下載「'+name+'」；如果沒有開始下載，請改用你的 GitHub 網址開啟工具。');return}
   try{await dl.save({filename:name,data:new Blob([data])});msg('已下載：'+name)}
   catch(e){
     const c=e&&e.code;
@@ -982,6 +1067,7 @@ async function save(name,data){
     else msg('下載失敗：'+(e&&e.message||c||e),true);
   }
 }
+$('out').addEventListener('input',e=>{const t=e.target.closest('.fn');if(!t)return;const f=results[+t.dataset.fi];if(!f)return;const ext=(f.name.match(/\.[^.]+$/)||[''])[0];const v=t.value.trim().replace(/[\\/:*?"<>|]/g,'_');f.name=(v||'document')+ext});
 $('out').addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
   if(b.id==='zipBtn'){
@@ -1214,8 +1300,16 @@ async function makePdf(pages){
   return new Blob([await doc.save()],{type:'application/pdf'});
 }
 function plainDownload(name,blob){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+const isTouch=/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const mimeOf=n=>/\.pdf$/i.test(n)?'application/pdf':/\.zip$/i.test(n)?'application/zip':/\.png$/i.test(n)?'image/png':/\.jpe?g$/i.test(n)?'image/jpeg':'application/octet-stream';
+async function fileOut(name,blob){
+  const type=mimeOf(name);
+  if(isTouch&&navigator.canShare){try{const file=new File([blob],name,{type});if(navigator.canShare({files:[file]})){await navigator.share({files:[file]});return 'shared'}}catch(e){if(e&&e.name==='AbortError')return 'cancel'}}
+  plainDownload(name,new Blob([blob],{type}));return 'ok';
+}
+const outMsg=(r,name)=>r==='cancel'?'已取消。':r==='shared'?'請在分享選單選「儲存到檔案」，檔名會是「'+name+'」。':'已下載：'+name;
 async function save(name,blob){
-  if(!window.claude){plainDownload(name,blob);say('已下載：'+name);return}
+  if(!window.claude){say(outMsg(await fileOut(name,blob),name));return}
   if(!dl){if(/\.(jpe?g|png)$/i.test(name)){$('scsheetImg').src=URL.createObjectURL(blob);$('scsheet').classList.add('on');say('');}else say('這個檢視無法存檔，請在電腦瀏覽器開啟這個頁面。');return;}
   try{await dl.save({filename:name,data:blob});say('已存檔：'+name);}
   catch(e){say(e?.code==='declined'?'已取消':e?.code==='host_unavailable'?'這個 App 無法存檔，請改用瀏覽器開啟':'存檔失敗：'+(e?.message||e?.code||''));}
